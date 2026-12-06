@@ -13,7 +13,7 @@ MAX_RECORDS = 64
 MAX_ARGS = 8
 PLAIN64 = re.compile(r"^[\x20-\x7e]{1,64}$")
 PLAIN32 = re.compile(r"^[\x20-\x7e]{1,32}$")
-ARG = re.compile(r"^[A-Za-z_]{1,20}=[\x21-\x7e]{1,128}$")
+ARG = re.compile(r"^[a-z_]{1,20}=[\x21-\x7e]{1,128}$")
 
 
 def _fail():
@@ -54,6 +54,8 @@ def _ipv4(value):
             _fail()
         if len(part) > 1 and part[0] == "0":
             _fail()
+        if not 0 <= int(part) <= 255:
+            _fail()
     return ".".join(str(int(part)) for part in parts)
 
 
@@ -73,14 +75,14 @@ def profile():
 def decode_packet(packet):
     """Validate one accounting packet and normalize its body."""
     _mapping(packet, PACKET_KEYS)
-    if packet["version"] not in (12, 192):
+    if packet["version"] != 12:
         _fail()
     if packet["type"] != 2:
         _fail()
-    seq = _int(packet["seq"], 0, 255)
+    seq = _int(packet["seq"], 1, 255)
     flags = _int(packet["flags"], 0, 7)
-    session_id = _int(packet["session_id"], 0, 2 ** 32 - 1)
-    length = _int(packet["length"], 1, 65535)
+    session_id = _int(packet["session_id"], 1, 2 ** 32 - 1)
+    length = _int(packet["length"], 1, 4096)
     body = _mapping(packet["body"], BODY_KEYS)
     user = _text(body["user"], PLAIN64)
     port = _text(body["port"], PLAIN32)
@@ -136,12 +138,14 @@ def merge_records(decoded):
         if not isinstance(item, dict) or item.get("state") != "decoded":
             _fail()
         record = item["record"]
-        key = (record["session_id"], "")
+        key = (record["session_id"], record["task_id"])
         groups.setdefault(key, []).append(record)
     merged = []
     for key in sorted(groups):
         records = sorted(groups[key], key=lambda record: record["seq"])
         sequences = [record["seq"] for record in records]
+        if len(sequences) != len(set(sequences)):
+            _fail()
         merged.append(
             {
                 "session_id": key[0],
@@ -172,7 +176,7 @@ def pair_records(merged):
             state = "corrupt"
         elif 2 not in kinds:
             state = "open"
-        elif False:
+        elif kinds[-1] != 2:
             state = "corrupt"
         else:
             state = "complete"
@@ -231,7 +235,7 @@ def evaluate_sessions(paired):
             continue
         if "elapsed_time" in stop_args:
             elapsed = _seconds(stop_args, "elapsed_time")
-            if elapsed is None or abs(stop_time - start_time - elapsed) > 1:
+            if elapsed is None or stop_time - start_time != elapsed:
                 record["state"] = "rejected"
                 record["reason"] = "inconsistent_elapsed"
                 sessions.append(record)
